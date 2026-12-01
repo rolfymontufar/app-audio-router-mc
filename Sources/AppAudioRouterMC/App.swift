@@ -75,7 +75,7 @@ struct MenuContent: View {
 
             Divider()
 
-            VolumeKeysRow(model: model)
+            SettingsRows(model: model)
 
             Divider()
 
@@ -152,32 +152,67 @@ struct AppVolumeRows: View {
     }
 }
 
-/// One compact line: keyboard icon, short label, small switch.
-struct VolumeKeysRow: View {
+/// One compact line: icon, short label, small switch.
+struct SettingRow: View {
+    let icon: String
+    let title: String
+    let help: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            Text(title)
+                .font(.callout)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+        }
+        .help(help)
+    }
+}
+
+/// A small link under a setting, for a permission that still needs approving.
+struct SettingFixLink: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.link)
+            .font(.caption)
+            .padding(.leading, 26)
+    }
+}
+
+struct SettingsRows: View {
     @ObservedObject var model: RouterModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "keyboard")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                Text("Volume keys follow speaker")
-                    .font(.callout)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Toggle("", isOn: $model.volumeKeysFollowSpeaker)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-            }
-            .help("When only the speaker is playing, the volume keys control the speaker. If anything plays on the Mac, they control the Mac.")
-
+        VStack(alignment: .leading, spacing: 6) {
+            SettingRow(
+                icon: "keyboard",
+                title: "Volume keys follow speaker",
+                help: "When only the speaker is playing, the volume keys control the speaker. If anything plays on the Mac, they control the Mac.",
+                isOn: $model.volumeKeysFollowSpeaker
+            )
             if model.volumeKeysFollowSpeaker && !model.volumeKeysAllowed {
-                Button("Allow in Accessibility settings…") { model.openAccessibilitySettings() }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .padding(.leading, 26)
+                SettingFixLink(title: "Allow in Accessibility settings…") { model.openAccessibilitySettings() }
+            }
+
+            SettingRow(
+                icon: "power",
+                title: "Open at login",
+                help: "Start AppAudioRouterMC automatically when you log in to your Mac.",
+                isOn: $model.openAtLogin
+            )
+            if model.openAtLogin && model.loginItemNeedsApproval {
+                SettingFixLink(title: "Approve in Login Items settings…") { model.openLoginItemsSettings() }
             }
         }
     }

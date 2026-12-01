@@ -19,6 +19,7 @@ while every other app keeps using the Mac's normal output. Requires macOS 14.4+.
 - **Automatic recovery:** follows apps opening and closing and the speaker connecting and
   disconnecting; if the speaker goes away, apps fall back to the Mac.
 - **Remembers your setup:** selected apps, speaker and volumes are saved between launches.
+- **Open at login:** starts automatically when you log in (on by default, switch in the menu).
 - **Clean exit:** quitting returns all audio to the Mac's normal output.
 
 ## Build and run

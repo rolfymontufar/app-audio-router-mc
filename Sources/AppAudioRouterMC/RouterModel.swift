@@ -2,6 +2,7 @@ import AppKit
 import AudioToolbox
 import Combine
 import CoreAudio
+import ServiceManagement
 
 struct VolumeControl {
     let deviceID: AudioObjectID
@@ -23,6 +24,20 @@ final class RouterModel: ObservableObject {
             volumeKeysFollowSpeaker ? volumeKeys.start(prompt: true) : volumeKeys.stop()
         }
     }
+    /// Start the app when the user logs in.
+    @Published var openAtLogin: Bool {
+        didSet {
+            guard openAtLogin != oldValue else { return }
+            do {
+                openAtLogin ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister()
+            } catch {
+                NSLog("AppAudioRouterMC: login item change failed: \(error)")
+            }
+            updateLoginItemStatus()
+        }
+    }
+    /// True when macOS wants the user to approve the login item in System Settings.
+    @Published private(set) var loginItemNeedsApproval = false
     /// False while the Accessibility permission is missing.
     @Published private(set) var volumeKeysAllowed = false
 
@@ -65,6 +80,7 @@ final class RouterModel: ObservableObject {
         }
         selectedDeviceUID = defaults.string(forKey: "deviceUID")
         volumeKeysFollowSpeaker = defaults.object(forKey: "volumeKeysFollowSpeaker") as? Bool ?? true
+        openAtLogin = SMAppService.mainApp.status != .notRegistered
         speakerRouter.masterGain = defaults.object(forKey: "softwareGain") as? Float ?? 1
         appVolumes = defaults.dictionary(forKey: "appVolumes") as? [String: Float] ?? [:]
         for (bundleID, value) in appVolumes {
@@ -92,6 +108,26 @@ final class RouterModel: ObservableObject {
             self?.handleVolumeKey(key, fineStep: fineStep) ?? false
         }
         if volumeKeysFollowSpeaker { volumeKeys.start(prompt: true) }
+        setUpLoginItem()
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    /// On by default: register once on first launch; after that, the switch decides.
+    private func setUpLoginItem() {
+        if !defaults.bool(forKey: "didSetUpLoginItem") {
+            defaults.set(true, forKey: "didSetUpLoginItem")
+            openAtLogin = true
+        }
+        updateLoginItemStatus()
+    }
+
+    private func updateLoginItemStatus() {
+        let status = SMAppService.mainApp.status
+        loginItemNeedsApproval = status == .requiresApproval
+        if status == .notRegistered || status == .notFound, openAtLogin { openAtLogin = false }
     }
 
     func openAccessibilitySettings() {
