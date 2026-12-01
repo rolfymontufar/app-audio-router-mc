@@ -6,12 +6,30 @@ import Foundation
 ///
 /// Pipeline: process tap -> private aggregate device (tap as input, speaker as output) -> IOProc copies input to output.
 final class TapRouter {
-    private var tapID = AudioObjectID.unknown
-    private var aggregateID = AudioObjectID.unknown
-    private var ioProcID: AudioDeviceIOProcID?
+    /// Everything that makes up one running route. Kept together so a new route can be
+    /// started before the old one is torn down (make-before-break).
+    private struct Session {
+        var tapID = AudioObjectID.unknown
+        var aggregateID = AudioObjectID.unknown
+        var ioProcID: AudioDeviceIOProcID?
+        var description: CATapDescription?
+        var outputUID = ""
+
+        func destroy() {
+            if let ioProcID {
+                AudioDeviceStop(aggregateID, ioProcID)
+                AudioDeviceDestroyIOProcID(aggregateID, ioProcID)
+            }
+            if aggregateID != .unknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
+            if tapID != .unknown { AudioHardwareDestroyProcessTap(tapID) }
+        }
+    }
+
+    private var session: Session?
     private let ioQueue = DispatchQueue(label: "AppAudioRouterMC.io", qos: .userInteractive)
 
-    var isRunning: Bool { ioProcID != nil }
+    var isRunning: Bool { session != nil }
+    var outputUID: String? { session?.outputUID }
 
     /// Software gain (0...1), used only when the speaker has no settable hardware volume.
     private let gainBox = GainBox()
@@ -20,41 +38,46 @@ final class TapRouter {
         set { gainBox.value = min(max(newValue, 0), 1) }
     }
 
+    /// Starts routing. If already running, the new route is fully started before the old one
+    /// is removed, so the apps never fall back to the Mac speakers in between.
     func start(processes: [AudioObjectID], outputUID: String) throws {
-        stop()
+        var new = Session(outputUID: outputUID)
         do {
-            try createTap(processes: processes)
-            try createAggregate(outputUID: outputUID)
-            try startIO()
+            try createTap(processes: processes, into: &new)
+            try createAggregate(outputUID: outputUID, into: &new)
+            try startIO(&new)
         } catch {
-            stop()
+            new.destroy()
             throw error
         }
+        session?.destroy()
+        session = new
+    }
+
+    /// Changes which processes are captured without rebuilding anything (no gap, no blip).
+    /// Returns false if the change could not be applied in place.
+    func updateProcesses(_ processes: [AudioObjectID]) -> Bool {
+        guard let session, let description = session.description else { return false }
+        description.processes = processes
+        var addr = CA.address(kAudioTapPropertyDescription)
+        var value: CATapDescription = description
+        let status = withUnsafeMutablePointer(to: &value) {
+            AudioObjectSetPropertyData(session.tapID, &addr, 0, nil,
+                                       UInt32(MemoryLayout<CATapDescription>.size), $0)
+        }
+        return status == noErr
     }
 
     func stop() {
-        if let ioProcID {
-            AudioDeviceStop(aggregateID, ioProcID)
-            AudioDeviceDestroyIOProcID(aggregateID, ioProcID)
-            self.ioProcID = nil
-        }
-        if aggregateID != .unknown {
-            AudioHardwareDestroyAggregateDevice(aggregateID)
-            aggregateID = .unknown
-        }
-        if tapID != .unknown {
-            AudioHardwareDestroyProcessTap(tapID)
-            tapID = .unknown
-        }
+        session?.destroy()
+        session = nil
     }
 
     deinit { stop() }
 
     // MARK: - Setup
 
-    private var tapUID = ""
-
-    private func createTap(processes: [AudioObjectID]) throws {
+    private func createTap(processes: [AudioObjectID], into session: inout Session) throws {
         let description = CATapDescription(stereoMixdownOfProcesses: processes)
         description.uuid = UUID()
         description.name = "AppAudioRouterMC Tap"
@@ -63,11 +86,12 @@ final class TapRouter {
 
         var id = AudioObjectID.unknown
         try check(AudioHardwareCreateProcessTap(description, &id), "Create process tap")
-        tapID = id
-        tapUID = description.uuid.uuidString
+        session.tapID = id
+        session.description = description
     }
 
-    private func createAggregate(outputUID: String) throws {
+    private func createAggregate(outputUID: String, into session: inout Session) throws {
+        let tapUID = session.description?.uuid.uuidString ?? ""
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "AppAudioRouterMC",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
@@ -88,23 +112,23 @@ final class TapRouter {
 
         var id = AudioObjectID.unknown
         try check(AudioHardwareCreateAggregateDevice(description as CFDictionary, &id), "Create aggregate device")
-        aggregateID = id
+        session.aggregateID = id
     }
 
-    private func startIO() throws {
-        let format = try CA.read(tapID, kAudioTapPropertyFormat, initial: AudioStreamBasicDescription())
+    private func startIO(_ session: inout Session) throws {
+        let format = try CA.read(session.tapID, kAudioTapPropertyFormat, initial: AudioStreamBasicDescription())
         let tapChannels = max(Int(format.mChannelsPerFrame), 1)
 
         let gainBox = self.gainBox
         var procID: AudioDeviceIOProcID?
         try check(
-            AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, ioQueue) { _, input, _, output, _ in
+            AudioDeviceCreateIOProcIDWithBlock(&procID, session.aggregateID, ioQueue) { _, input, _, output, _ in
                 TapRouter.render(input: input, output: output, tapChannels: tapChannels, gain: gainBox.value)
             },
             "Create IOProc"
         )
-        ioProcID = procID
-        try check(AudioDeviceStart(aggregateID, procID), "Start audio")
+        session.ioProcID = procID
+        try check(AudioDeviceStart(session.aggregateID, procID), "Start audio")
     }
 
     // MARK: - Real-time copy

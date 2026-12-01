@@ -202,11 +202,16 @@ final class RouterModel: ObservableObject {
         let processes = matched.map(\.id).sorted()
         guard !processes.isEmpty else { return stopRouting("Selected apps aren't playing audio yet") }
 
-        // Only rebuild when something relevant changed, to avoid audio glitches.
         if router.isRunning, processes == activeProcesses, uid == activeDeviceUID { return }
 
         do {
-            try router.start(processes: processes, outputUID: uid)
+            // Same speaker: just change which apps are captured, no rebuild.
+            // Otherwise start the new route before the old one stops (no blip on the Mac).
+            let updatedInPlace = router.isRunning && router.outputUID == uid
+                && router.updateProcesses(processes)
+            if !updatedInPlace {
+                try router.start(processes: processes, outputUID: uid)
+            }
             activeProcesses = processes
             activeDeviceUID = uid
             isRouting = true
