@@ -32,6 +32,7 @@ final class RouterModel: ObservableObject {
     private var pendingRefresh: DispatchWorkItem?
     /// Names of selected apps, so they can be listed while not running.
     private var savedNames: [String: String]
+    private var playingTimer: Timer?
     private var volumeListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
 
     init() {
@@ -60,6 +61,7 @@ final class RouterModel: ObservableObject {
         }
 
         refresh()
+        startPlayingTimer()
     }
 
     func toggle(_ app: AudioApp) {
@@ -222,18 +224,28 @@ final class RouterModel: ObservableObject {
         }
     }
 
+    // MARK: - Live "playing" indicator
+
+    /// Core Audio doesn't reliably notify when another app starts or stops playing,
+    /// so re-check once a second. Cheap, and the UI only updates when something changed.
+    private func startPlayingTimer() {
+        playingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.updateAppList(AudioProcesses.all())
+        }
+    }
+
     private func updateAppList(_ processes: [AudioProcess]) {
         var list = AudioProcesses.apps(from: processes)
         let present = Set(list.map(\.bundleID))
         for bundleID in selectedApps where !present.contains(bundleID) {
             list.append(AudioApp(bundleID: bundleID, name: savedNames[bundleID] ?? bundleID, path: nil, isPlaying: false))
         }
-        // Selected first, then playing, then by name.
-        apps = list.sorted {
-            let a = (selectedApps.contains($0.bundleID) ? 0 : 1, $0.isPlaying ? 0 : 1)
-            let b = (selectedApps.contains($1.bundleID) ? 0 : 1, $1.isPlaying ? 0 : 1)
-            return a != b ? a < b : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        // Selected first, then by name. Not by "playing", so rows don't jump while the menu is open.
+        let sorted = list.sorted {
+            let a = selectedApps.contains($0.bundleID), b = selectedApps.contains($1.bundleID)
+            return a != b ? a : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+        if sorted != apps { apps = sorted }
     }
 
     private func stopRouting(_ message: String) {
