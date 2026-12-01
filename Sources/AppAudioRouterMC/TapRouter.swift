@@ -1,18 +1,31 @@
 import CoreAudio
 import Foundation
 
-/// Captures audio from a set of processes (muting them on their normal output)
-/// and plays it on a chosen output device.
+/// One app to capture: its bundle ID and all of its audio processes.
+struct AppTarget: Equatable {
+    let bundleID: String
+    let processes: [AudioObjectID]
+}
+
+/// Captures audio from a set of apps (muting them on their normal output) and plays it on
+/// one output device, with a separate volume per app.
 ///
-/// Pipeline: process tap -> private aggregate device (tap as input, speaker as output) -> IOProc copies input to output.
+/// Pipeline: one process tap per app -> private aggregate device (taps as input, device as output)
+/// -> IOProc mixes the taps with per-app gain into the output.
 final class TapRouter {
+    private struct Tap {
+        let bundleID: String
+        let id: AudioObjectID
+        let description: CATapDescription
+        var processes: [AudioObjectID]
+    }
+
     /// Everything that makes up one running route. Kept together so a new route can be
     /// started before the old one is torn down (make-before-break).
     private struct Session {
-        var tapID = AudioObjectID.unknown
+        var taps: [Tap] = []
         var aggregateID = AudioObjectID.unknown
         var ioProcID: AudioDeviceIOProcID?
-        var description: CATapDescription?
         var outputUID = ""
 
         func destroy() {
@@ -21,30 +34,62 @@ final class TapRouter {
                 AudioDeviceDestroyIOProcID(aggregateID, ioProcID)
             }
             if aggregateID != .unknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
-            if tapID != .unknown { AudioHardwareDestroyProcessTap(tapID) }
+            for tap in taps { AudioHardwareDestroyProcessTap(tap.id) }
         }
     }
 
+    private let name: String
     private var session: Session?
-    private let ioQueue = DispatchQueue(label: "AppAudioRouterMC.io", qos: .userInteractive)
+    private let ioQueue: DispatchQueue
+    private var appGains: [String: GainBox] = [:]
+    private let masterGainBox = GainBox()
 
-    var isRunning: Bool { session != nil }
-    var outputUID: String? { session?.outputUID }
-
-    /// Software gain (0...1), used only when the speaker has no settable hardware volume.
-    private let gainBox = GainBox()
-    var gain: Float {
-        get { gainBox.value }
-        set { gainBox.value = min(max(newValue, 0), 1) }
+    init(name: String) {
+        self.name = name
+        ioQueue = DispatchQueue(label: "AppAudioRouterMC.\(name).io", qos: .userInteractive)
     }
 
-    /// Starts routing. If already running, the new route is fully started before the old one
-    /// is removed, so the apps never fall back to the Mac speakers in between.
-    func start(processes: [AudioObjectID], outputUID: String) throws {
+    var isRunning: Bool { session != nil }
+
+    /// Extra gain for the whole route, used when the device has no hardware volume.
+    var masterGain: Float {
+        get { masterGainBox.value }
+        set { masterGainBox.value = min(max(newValue, 0), 1) }
+    }
+
+    func setGain(_ value: Float, for bundleID: String) {
+        gainBox(for: bundleID).value = min(max(value, 0), 1)
+    }
+
+    private func gainBox(for bundleID: String) -> GainBox {
+        if let box = appGains[bundleID] { return box }
+        let box = GainBox()
+        appGains[bundleID] = box
+        return box
+    }
+
+    /// Makes the route capture exactly these apps and play them on this device.
+    /// - Same apps and device: nothing happens, or only the changed taps are updated in place.
+    /// - Otherwise: the new route is started before the old one is removed, so apps never
+    ///   fall back to their normal output in between.
+    func apply(_ targets: [AppTarget], outputUID: String) throws {
+        guard !targets.isEmpty else { return stop() }
+
+        if var current = session, current.outputUID == outputUID,
+           current.taps.map(\.bundleID) == targets.map(\.bundleID) {
+            var updated = true
+            for (index, target) in targets.enumerated() where current.taps[index].processes != target.processes {
+                guard update(current.taps[index], processes: target.processes) else { updated = false; break }
+                current.taps[index].processes = target.processes
+            }
+            session = current
+            if updated { return }
+        }
+
         var new = Session(outputUID: outputUID)
         do {
-            try createTap(processes: processes, into: &new)
-            try createAggregate(outputUID: outputUID, into: &new)
+            for target in targets { new.taps.append(try createTap(target)) }
+            try createAggregate(&new)
             try startIO(&new)
         } catch {
             new.destroy()
@@ -52,20 +97,6 @@ final class TapRouter {
         }
         session?.destroy()
         session = new
-    }
-
-    /// Changes which processes are captured without rebuilding anything (no gap, no blip).
-    /// Returns false if the change could not be applied in place.
-    func updateProcesses(_ processes: [AudioObjectID]) -> Bool {
-        guard let session, let description = session.description else { return false }
-        description.processes = processes
-        var addr = CA.address(kAudioTapPropertyDescription)
-        var value: CATapDescription = description
-        let status = withUnsafeMutablePointer(to: &value) {
-            AudioObjectSetPropertyData(session.tapID, &addr, 0, nil,
-                                       UInt32(MemoryLayout<CATapDescription>.size), $0)
-        }
-        return status == noErr
     }
 
     func stop() {
@@ -77,37 +108,46 @@ final class TapRouter {
 
     // MARK: - Setup
 
-    private func createTap(processes: [AudioObjectID], into session: inout Session) throws {
-        let description = CATapDescription(stereoMixdownOfProcesses: processes)
+    private func createTap(_ target: AppTarget) throws -> Tap {
+        let description = CATapDescription(stereoMixdownOfProcesses: target.processes)
         description.uuid = UUID()
-        description.name = "AppAudioRouterMC Tap"
+        description.name = "AppAudioRouterMC \(name) \(target.bundleID)"
         description.isPrivate = true
         description.muteBehavior = .mutedWhenTapped
 
         var id = AudioObjectID.unknown
         try check(AudioHardwareCreateProcessTap(description, &id), "Create process tap")
-        session.tapID = id
-        session.description = description
+        return Tap(bundleID: target.bundleID, id: id, description: description, processes: target.processes)
     }
 
-    private func createAggregate(outputUID: String, into session: inout Session) throws {
-        let tapUID = session.description?.uuid.uuidString ?? ""
+    /// Changes which processes a tap captures, without rebuilding anything.
+    private func update(_ tap: Tap, processes: [AudioObjectID]) -> Bool {
+        tap.description.processes = processes
+        var addr = CA.address(kAudioTapPropertyDescription)
+        var value: CATapDescription = tap.description
+        let status = withUnsafeMutablePointer(to: &value) {
+            AudioObjectSetPropertyData(tap.id, &addr, 0, nil, UInt32(MemoryLayout<CATapDescription>.size), $0)
+        }
+        return status == noErr
+    }
+
+    private func createAggregate(_ session: inout Session) throws {
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "AppAudioRouterMC",
+            kAudioAggregateDeviceNameKey: "AppAudioRouterMC \(name)",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+            kAudioAggregateDeviceMainSubDeviceKey: session.outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceSubDeviceListKey: [
-                [kAudioSubDeviceUIDKey: outputUID]
+                [kAudioSubDeviceUIDKey: session.outputUID]
             ],
-            kAudioAggregateDeviceTapListKey: [
+            kAudioAggregateDeviceTapListKey: session.taps.map {
                 [
-                    kAudioSubTapUIDKey: tapUID,
+                    kAudioSubTapUIDKey: $0.description.uuid.uuidString,
                     kAudioSubTapDriftCompensationKey: true,
-                ]
-            ],
+                ] as [String: Any]
+            },
         ]
 
         var id = AudioObjectID.unknown
@@ -116,14 +156,17 @@ final class TapRouter {
     }
 
     private func startIO(_ session: inout Session) throws {
-        let format = try CA.read(session.tapID, kAudioTapPropertyFormat, initial: AudioStreamBasicDescription())
-        let tapChannels = max(Int(format.mChannelsPerFrame), 1)
+        let tapChannels = try session.taps.map { tap in
+            let format = try CA.read(tap.id, kAudioTapPropertyFormat, initial: AudioStreamBasicDescription())
+            return max(Int(format.mChannelsPerFrame), 1)
+        }
+        let gains = session.taps.map { gainBox(for: $0.bundleID) }
+        let master = masterGainBox
 
-        let gainBox = self.gainBox
         var procID: AudioDeviceIOProcID?
         try check(
             AudioDeviceCreateIOProcIDWithBlock(&procID, session.aggregateID, ioQueue) { _, input, _, output, _ in
-                TapRouter.render(input: input, output: output, tapChannels: tapChannels, gain: gainBox.value)
+                TapRouter.render(input: input, output: output, tapChannels: tapChannels, gains: gains, master: master)
             },
             "Create IOProc"
         )
@@ -131,15 +174,16 @@ final class TapRouter {
         try check(AudioDeviceStart(session.aggregateID, procID), "Start audio")
     }
 
-    // MARK: - Real-time copy
+    // MARK: - Real-time mix
 
-    /// Copies tap audio (float32) into the output buffers, mapping channels round-robin.
-    /// Handles interleaved and non-interleaved layouts on either side. No allocations.
+    /// Mixes the taps (float32) into the output buffers with per-app gain, mapping channels
+    /// round-robin. Handles interleaved and non-interleaved layouts. No allocations.
     private static func render(
         input: UnsafePointer<AudioBufferList>,
         output: UnsafeMutablePointer<AudioBufferList>,
-        tapChannels: Int,
-        gain: Float
+        tapChannels: [Int],
+        gains: [GainBox],
+        master: GainBox
     ) {
         let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let outBuffers = UnsafeMutableAudioBufferListPointer(output)
@@ -148,42 +192,53 @@ final class TapRouter {
             if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
         }
 
-        // Taps come after any input streams of the speaker itself, so use the trailing buffers.
+        // Taps come after any input streams of the device itself, in tap-list order.
+        var totalTapChannels = 0
+        for channels in tapChannels { totalTapChannels += channels }
         var firstTapBuffer = inBuffers.count
         var channelsFound = 0
-        while firstTapBuffer > 0 && channelsFound < tapChannels {
+        while firstTapBuffer > 0 && channelsFound < totalTapChannels {
             firstTapBuffer -= 1
             channelsFound += Int(inBuffers[firstTapBuffer].mNumberChannels)
         }
-        guard channelsFound > 0 else { return }
+        guard channelsFound == totalTapChannels else { return }
 
-        var outChannelBase = 0
-        for outBuffer in outBuffers {
-            let outChannels = Int(outBuffer.mNumberChannels)
-            guard outChannels > 0, let outData = outBuffer.mData else { continue }
-            let out = outData.assumingMemoryBound(to: Float.self)
-            let outFrames = Int(outBuffer.mDataByteSize) / (MemoryLayout<Float>.size * outChannels)
+        let masterGain = master.value
+        var tapStart = 0
+        for tapIndex in 0..<tapChannels.count {
+            let channels = tapChannels[tapIndex]
+            let gain = gains[tapIndex].value * masterGain
+            defer { tapStart += channels }
+            guard gain > 0 else { continue }
 
-            for c in 0..<outChannels {
-                // Find which input buffer and offset holds the source channel.
-                var source = (outChannelBase + c) % channelsFound
-                var bufferIndex = firstTapBuffer
-                while bufferIndex < inBuffers.count, source >= Int(inBuffers[bufferIndex].mNumberChannels) {
-                    source -= Int(inBuffers[bufferIndex].mNumberChannels)
-                    bufferIndex += 1
+            var outChannelBase = 0
+            for outBuffer in outBuffers {
+                let outChannels = Int(outBuffer.mNumberChannels)
+                guard outChannels > 0, let outData = outBuffer.mData else { continue }
+                let out = outData.assumingMemoryBound(to: Float.self)
+                let outFrames = Int(outBuffer.mDataByteSize) / (MemoryLayout<Float>.size * outChannels)
+
+                for c in 0..<outChannels {
+                    // Find which input buffer and offset holds the source channel.
+                    var source = tapStart + (outChannelBase + c) % channels
+                    var bufferIndex = firstTapBuffer
+                    while bufferIndex < inBuffers.count, source >= Int(inBuffers[bufferIndex].mNumberChannels) {
+                        source -= Int(inBuffers[bufferIndex].mNumberChannels)
+                        bufferIndex += 1
+                    }
+                    guard bufferIndex < inBuffers.count else { continue }
+                    let inBuffer = inBuffers[bufferIndex]
+                    let inChannels = Int(inBuffer.mNumberChannels)
+                    guard inChannels > 0, let inData = inBuffer.mData else { continue }
+                    let src = inData.assumingMemoryBound(to: Float.self)
+                    let inFrames = Int(inBuffer.mDataByteSize) / (MemoryLayout<Float>.size * inChannels)
+
+                    for frame in 0..<min(outFrames, inFrames) {
+                        out[frame * outChannels + c] += src[frame * inChannels + source] * gain
+                    }
                 }
-                guard bufferIndex < inBuffers.count else { continue }
-                let inBuffer = inBuffers[bufferIndex]
-                let inChannels = Int(inBuffer.mNumberChannels)
-                guard inChannels > 0, let inData = inBuffer.mData else { continue }
-                let src = inData.assumingMemoryBound(to: Float.self)
-                let inFrames = Int(inBuffer.mDataByteSize) / (MemoryLayout<Float>.size * inChannels)
-
-                for frame in 0..<min(outFrames, inFrames) {
-                    out[frame * outChannels + c] = src[frame * inChannels + source] * gain
-                }
+                outChannelBase += outChannels
             }
-            outChannelBase += outChannels
         }
     }
 }

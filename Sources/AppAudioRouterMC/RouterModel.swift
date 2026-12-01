@@ -24,11 +24,16 @@ final class RouterModel: ObservableObject {
     @Published private(set) var isRouting = false
     @Published private(set) var speakerVolume: VolumeControl?
     @Published private(set) var macVolume: VolumeControl?
+    /// Per-app volume (0...1) by bundle ID. Missing means 100%.
+    @Published private(set) var appVolumes: [String: Float]
+    /// Apps currently sent to the speaker.
+    @Published private(set) var speakerAppIDs: Set<String> = []
 
-    private let router = TapRouter()
+    /// Selected apps -> Bluetooth speaker.
+    private let speakerRouter = TapRouter(name: "Speaker")
+    /// Other apps whose volume was lowered -> captured and replayed on the Mac output at that volume.
+    private let macRouter = TapRouter(name: "Mac")
     private let defaults = UserDefaults.standard
-    private var activeProcesses: [AudioObjectID] = []
-    private var activeDeviceUID: String?
     private var pendingRefresh: DispatchWorkItem?
     /// Names of selected apps, so they can be listed while not running.
     private var savedNames: [String: String]
@@ -48,7 +53,12 @@ final class RouterModel: ObservableObject {
             selectedApps = Set(old.compactMap { legacy[$0] })
         }
         selectedDeviceUID = defaults.string(forKey: "deviceUID")
-        router.gain = defaults.object(forKey: "softwareGain") as? Float ?? 1
+        speakerRouter.masterGain = defaults.object(forKey: "softwareGain") as? Float ?? 1
+        appVolumes = defaults.dictionary(forKey: "appVolumes") as? [String: Float] ?? [:]
+        for (bundleID, value) in appVolumes {
+            speakerRouter.setGain(value, for: bundleID)
+            macRouter.setGain(value, for: bundleID)
+        }
 
         listen(kAudioHardwarePropertyDevices)
         listen(kAudioHardwarePropertyProcessObjectList)
@@ -57,7 +67,8 @@ final class RouterModel: ObservableObject {
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.router.stop()
+            self?.speakerRouter.stop()
+            self?.macRouter.stop()
         }
 
         refresh()
@@ -80,13 +91,31 @@ final class RouterModel: ObservableObject {
         scheduleRefresh()
     }
 
-    // MARK: - Volume
+    // MARK: - Per-app volume
+
+    /// Apps playing right now on the speaker (onSpeaker true) or on the Mac (false).
+    func playingApps(onSpeaker: Bool) -> [AudioApp] {
+        apps.filter { $0.isPlaying && speakerAppIDs.contains($0.bundleID) == onSpeaker }
+    }
+
+    func volume(of app: AudioApp) -> Float { appVolumes[app.bundleID] ?? 1 }
+
+    func setVolume(_ value: Float, of app: AudioApp) {
+        appVolumes[app.bundleID] = value
+        defaults.set(appVolumes, forKey: "appVolumes")
+        speakerRouter.setGain(value, for: app.bundleID)
+        macRouter.setGain(value, for: app.bundleID)
+        // A Mac app is only captured once its volume is below 100%, so the route may change.
+        scheduleRefresh()
+    }
+
+    // MARK: - Device volume
 
     /// Re-reads both volumes (they can also change via the volume keys or Control Center).
     func reloadVolumes() {
         if let uid = selectedDeviceUID, let device = devices.first(where: { $0.uid == uid }) {
             let hardware = AudioDevices.canSetVolume(device.id)
-            let value = hardware ? (AudioDevices.volume(device.id) ?? 1) : router.gain
+            let value = hardware ? (AudioDevices.volume(device.id) ?? 1) : speakerRouter.masterGain
             speakerVolume = VolumeControl(deviceID: device.id, name: device.name, value: value, isHardware: hardware)
         } else {
             speakerVolume = nil
@@ -136,7 +165,7 @@ final class RouterModel: ObservableObject {
         if control.isHardware {
             AudioDevices.setVolume(control.deviceID, value)
         } else {
-            router.gain = value
+            speakerRouter.masterGain = value
             defaults.set(value, forKey: "softwareGain")
         }
     }
@@ -194,33 +223,53 @@ final class RouterModel: ObservableObject {
             return
         }
 
-        guard enabled else { return stopRouting("Off") }
-        guard let uid = selectedDeviceUID, let device = devices.first(where: { $0.uid == uid }) else {
-            return stopRouting("Speaker not connected")
-        }
-        guard !selectedApps.isEmpty else { return stopRouting("No app selected") }
-
-        let matched = allProcesses.filter { selectedApps.contains($0.appBundleID) }
-        let processes = matched.map(\.id).sorted()
-        guard !processes.isEmpty else { return stopRouting("Selected apps aren't playing audio yet") }
-
-        if router.isRunning, processes == activeProcesses, uid == activeDeviceUID { return }
-
-        do {
-            // Same speaker: just change which apps are captured, no rebuild.
-            // Otherwise start the new route before the old one stops (no blip on the Mac).
-            let updatedInPlace = router.isRunning && router.outputUID == uid
-                && router.updateProcesses(processes)
-            if !updatedInPlace {
-                try router.start(processes: processes, outputUID: uid)
+        let byApp = Dictionary(grouping: allProcesses, by: \.appBundleID)
+        func targets(_ bundleIDs: [String]) -> [AppTarget] {
+            bundleIDs.sorted().compactMap { bundleID in
+                byApp[bundleID].map { AppTarget(bundleID: bundleID, processes: $0.map(\.id).sorted()) }
             }
-            activeProcesses = processes
-            activeDeviceUID = uid
-            isRouting = true
-            let names = Set(matched.map(\.appName)).sorted().joined(separator: ", ")
-            status = "Routing \(names) to \(device.name)"
+        }
+
+        // 1. Selected apps -> speaker. Done first, so an app moving from the Mac route
+        //    to the speaker is never uncaptured in between.
+        var speakerTargets: [AppTarget] = []
+        let device = selectedDeviceUID.flatMap { uid in devices.first { $0.uid == uid } }
+        if !enabled {
+            status = "Off"
+        } else if device == nil {
+            status = "Speaker not connected"
+        } else if selectedApps.isEmpty {
+            status = "No app selected"
+        } else {
+            speakerTargets = targets(Array(selectedApps))
+            if speakerTargets.isEmpty { status = "Selected apps aren't playing audio yet" }
+        }
+        do {
+            try speakerRouter.apply(speakerTargets, outputUID: device?.uid ?? "")
+            if let device, !speakerTargets.isEmpty {
+                let names = speakerTargets.compactMap { byApp[$0.bundleID]?.first?.appName }.sorted()
+                status = "Routing \(names.joined(separator: ", ")) to \(device.name)"
+            }
         } catch {
-            stopRouting("Error: \(error)")
+            speakerRouter.stop()
+            speakerTargets = []
+            status = "Error: \(error)"
+        }
+        isRouting = speakerRouter.isRunning
+        let onSpeaker = Set(speakerTargets.map(\.bundleID))
+        if onSpeaker != speakerAppIDs { speakerAppIDs = onSpeaker }
+
+        // 2. Other apps with a lowered volume -> replayed on the Mac output at that volume.
+        let lowered = byApp.keys.filter { !onSpeaker.contains($0) && (appVolumes[$0] ?? 1) < 0.999 }
+        let macID = AudioDevices.defaultOutputID()
+        if macID != .unknown, let macUID = CA.readString(macID, kAudioDevicePropertyDeviceUID) {
+            do {
+                try macRouter.apply(targets(lowered), outputUID: macUID)
+            } catch {
+                macRouter.stop()
+            }
+        } else {
+            macRouter.stop()
         }
     }
 
@@ -246,13 +295,5 @@ final class RouterModel: ObservableObject {
             return a != b ? a : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
         if sorted != apps { apps = sorted }
-    }
-
-    private func stopRouting(_ message: String) {
-        router.stop()
-        activeProcesses = []
-        activeDeviceUID = nil
-        isRouting = false
-        status = message
     }
 }

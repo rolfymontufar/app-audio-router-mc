@@ -14,6 +14,12 @@ On first use macOS asks for "System Audio Recording" permission. Allow it
 Core Audio process tap on the selected apps' processes (helpers included) (muted on the normal output),
 fed into a private aggregate device whose output is the chosen speaker.
 
+## Per-app volume
+Every app playing right now gets its own slider under the output it plays on.
+- Speaker apps: each has its own tap, mixed with its own gain.
+- Mac apps: left untouched at 100%. Below 100% the app is captured and replayed
+  on the Mac output at that level (macOS has no built-in per-app volume).
+
 ## Notes
 - Apps (with a Dock icon) appear in the list once they have used audio. A green waveform means they are playing now.
 - Routing is per app, not per tab. Safari shares its audio process with other WebKit apps (e.g. Mail), so those move with it.

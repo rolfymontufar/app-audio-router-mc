@@ -56,17 +56,22 @@ struct MenuContent: View {
                     Text("Volume").font(.caption).foregroundStyle(.secondary)
                     if let speaker = model.speakerVolume {
                         VolumeRow(icon: "hifispeaker.fill", control: speaker, set: model.setSpeakerVolume)
+                        AppVolumeRows(model: model, apps: model.playingApps(onSpeaker: true))
                     }
                     if let mac = model.macVolume {
                         VolumeRow(icon: "laptopcomputer", control: mac, set: model.setMacVolume)
+                        AppVolumeRows(model: model, apps: model.playingApps(onSpeaker: false))
                     }
                 }
             }
 
-            Text(model.status)
-                .font(.callout)
-                .foregroundStyle(model.isRouting ? .green : .secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            // Only shown when something needs attention; while routing, the sliders say it all.
+            if !model.isRouting {
+                Text(model.status)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Divider()
 
@@ -115,6 +120,30 @@ struct AppRow: View {
                         .help("Playing audio")
                 }
             }
+        }
+    }
+}
+
+/// One slider per app playing on that output, indented under the device slider.
+struct AppVolumeRows: View {
+    @ObservedObject var model: RouterModel
+    let apps: [AudioApp]
+
+    var body: some View {
+        ForEach(apps) { app in
+            HStack(spacing: 6) {
+                if let path = app.path {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                        .resizable().frame(width: 14, height: 14)
+                }
+                Text(app.name).font(.caption).lineLimit(1).frame(width: 95, alignment: .leading)
+                Slider(value: Binding(get: { model.volume(of: app) }, set: { model.setVolume($0, of: app) }), in: 0...1)
+                    .controlSize(.small)
+                Text("\(Int((model.volume(of: app) * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 36, alignment: .trailing)
+            }
+            .padding(.leading, 24)
         }
     }
 }
