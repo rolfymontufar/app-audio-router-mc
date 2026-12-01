@@ -16,6 +16,15 @@ final class RouterModel: ObservableObject {
     /// Bundle IDs of the apps whose audio goes to the speaker.
     @Published var selectedApps: Set<String> { didSet { settingsChanged() } }
     @Published var selectedDeviceUID: String? { didSet { settingsChanged() } }
+    /// Volume keys control the speaker while only the speaker is playing.
+    @Published var volumeKeysFollowSpeaker: Bool {
+        didSet {
+            defaults.set(volumeKeysFollowSpeaker, forKey: "volumeKeysFollowSpeaker")
+            volumeKeysFollowSpeaker ? volumeKeys.start(prompt: true) : volumeKeys.stop()
+        }
+    }
+    /// False while the Accessibility permission is missing.
+    @Published private(set) var volumeKeysAllowed = false
 
     @Published private(set) var devices: [OutputDevice] = []
     /// Apps known to Core Audio plus selected apps that aren't running.
@@ -34,6 +43,8 @@ final class RouterModel: ObservableObject {
     /// Other apps whose volume was lowered -> captured and replayed on the Mac output at that volume.
     private let macRouter = TapRouter(name: "Mac")
     private let defaults = UserDefaults.standard
+    private let volumeKeys = VolumeKeyInterceptor()
+    private let hud = VolumeHUD()
     private var pendingRefresh: DispatchWorkItem?
     /// Names of selected apps, so they can be listed while not running.
     private var savedNames: [String: String]
@@ -53,6 +64,7 @@ final class RouterModel: ObservableObject {
             selectedApps = Set(old.compactMap { legacy[$0] })
         }
         selectedDeviceUID = defaults.string(forKey: "deviceUID")
+        volumeKeysFollowSpeaker = defaults.object(forKey: "volumeKeysFollowSpeaker") as? Bool ?? true
         speakerRouter.masterGain = defaults.object(forKey: "softwareGain") as? Float ?? 1
         appVolumes = defaults.dictionary(forKey: "appVolumes") as? [String: Float] ?? [:]
         for (bundleID, value) in appVolumes {
@@ -69,10 +81,42 @@ final class RouterModel: ObservableObject {
         ) { [weak self] _ in
             self?.speakerRouter.stop()
             self?.macRouter.stop()
+            self?.volumeKeys.stop()
         }
 
         refresh()
         startPlayingTimer()
+
+        volumeKeys.onActiveChange = { [weak self] active in self?.volumeKeysAllowed = active }
+        volumeKeys.handler = { [weak self] key, fineStep in
+            self?.handleVolumeKey(key, fineStep: fineStep) ?? false
+        }
+        if volumeKeysFollowSpeaker { volumeKeys.start(prompt: true) }
+    }
+
+    func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Volume keys go to the speaker only when it's the only thing playing.
+    /// If anything plays on the Mac, the Mac always wins (macOS handles the key as usual).
+    private func handleVolumeKey(_ key: VolumeKeyInterceptor.Key, fineStep: Bool) -> Bool {
+        guard volumeKeysFollowSpeaker, isRouting, let speaker = speakerVolume,
+              !playingApps(onSpeaker: true).isEmpty,
+              playingApps(onSpeaker: false).isEmpty else { return false }
+
+        let step: Float = fineStep ? 1 / 64 : 1 / 16  // same steps as macOS
+        switch key {
+        case .up: setSpeakerVolume(min(speaker.value + step, 1))
+        case .down: setSpeakerVolume(max(speaker.value - step, 0))
+        case .mute:
+            guard speaker.isHardware, AudioDevices.toggleMute(speaker.deviceID) else { return false }
+        }
+        let muted = speaker.isHardware && AudioDevices.isMuted(speaker.deviceID)
+        hud.show(name: speaker.name, value: speakerVolume?.value ?? speaker.value, muted: muted)
+        return true
     }
 
     func toggle(_ app: AudioApp) {

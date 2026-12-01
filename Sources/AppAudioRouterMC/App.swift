@@ -75,6 +75,10 @@ struct MenuContent: View {
 
             Divider()
 
+            VolumeKeysRow(model: model)
+
+            Divider()
+
             Button("Quit") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
         }
@@ -144,6 +148,37 @@ struct AppVolumeRows: View {
                     .frame(width: 36, alignment: .trailing)
             }
             .padding(.leading, 24)
+        }
+    }
+}
+
+/// One compact line: keyboard icon, short label, small switch.
+struct VolumeKeysRow: View {
+    @ObservedObject var model: RouterModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "keyboard")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                Text("Volume keys follow speaker")
+                    .font(.callout)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Toggle("", isOn: $model.volumeKeysFollowSpeaker)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+            .help("When only the speaker is playing, the volume keys control the speaker. If anything plays on the Mac, they control the Mac.")
+
+            if model.volumeKeysFollowSpeaker && !model.volumeKeysAllowed {
+                Button("Allow in Accessibility settings…") { model.openAccessibilitySettings() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .padding(.leading, 26)
+            }
         }
     }
 }

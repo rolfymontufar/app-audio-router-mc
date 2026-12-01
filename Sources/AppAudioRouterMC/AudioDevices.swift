@@ -51,6 +51,23 @@ enum AudioDevices {
                      scope: kAudioObjectPropertyScopeOutput, initial: Float32(0))
     }
 
+    static func isMuted(_ id: AudioObjectID) -> Bool {
+        let muted = try? CA.read(id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, initial: UInt32(0))
+        return (muted ?? 0) != 0
+    }
+
+    /// Toggles the device's mute. Returns false if the device has no settable mute.
+    static func toggleMute(_ id: AudioObjectID) -> Bool {
+        var addr = CA.address(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        var settable: DarwinBoolean = false
+        guard AudioObjectHasProperty(id, &addr),
+              AudioObjectIsPropertySettable(id, &addr, &settable) == noErr, settable.boolValue,
+              let muted = try? CA.read(id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, initial: UInt32(0))
+        else { return false }
+        var newValue: UInt32 = muted == 0 ? 1 : 0
+        return AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &newValue) == noErr
+    }
+
     static func setVolume(_ id: AudioObjectID, _ value: Float) {
         var addr = volumeAddress()
         var volume = Float32(min(max(value, 0), 1))
