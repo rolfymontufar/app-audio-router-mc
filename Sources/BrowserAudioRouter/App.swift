@@ -19,17 +19,23 @@ struct MenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("Route browser audio", isOn: $model.enabled)
+            Toggle("Route app audio", isOn: $model.enabled)
                 .toggleStyle(.switch)
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Browsers").font(.caption).foregroundStyle(.secondary)
-                ForEach(Browser.allCases) { browser in
-                    Toggle(browser.displayName, isOn: Binding(
-                        get: { model.browsers.contains(browser) },
-                        set: { _ in model.toggle(browser) }
-                    ))
+                Text("Apps to send to the speaker").font(.caption).foregroundStyle(.secondary)
+                if model.apps.isEmpty {
+                    Text("No apps using audio yet. Play something and it will show up here.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(model.apps) { app in
+                        AppRow(app: app, isOn: Binding(
+                            get: { model.selectedApps.contains(app.bundleID) },
+                            set: { _ in model.toggle(app) }
+                        ))
+                    }
                 }
             }
 
@@ -69,7 +75,7 @@ struct MenuContent: View {
         }
         .padding(14)
         .frame(width: 300)
-        .onAppear { model.reloadVolumes() }
+        .onAppear { model.menuOpened() }
     }
 }
 
@@ -87,6 +93,27 @@ struct VolumeRow: View {
                 Text("\(Int((control.value * 100).rounded()))%")
                     .font(.caption.monospacedDigit())
                     .frame(width: 36, alignment: .trailing)
+            }
+        }
+    }
+}
+
+struct AppRow: View {
+    let app: AudioApp
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack(spacing: 6) {
+                if let path = app.path {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                        .resizable().frame(width: 16, height: 16)
+                }
+                Text(app.name).lineLimit(1)
+                if app.isPlaying {
+                    Image(systemName: "waveform").font(.caption).foregroundStyle(.green)
+                        .help("Playing audio")
+                }
             }
         }
     }

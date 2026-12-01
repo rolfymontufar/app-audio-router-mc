@@ -13,10 +13,13 @@ struct VolumeControl {
 
 final class RouterModel: ObservableObject {
     @Published var enabled: Bool { didSet { settingsChanged() } }
-    @Published var browsers: Set<Browser> { didSet { settingsChanged() } }
+    /// Bundle IDs of the apps whose audio goes to the speaker.
+    @Published var selectedApps: Set<String> { didSet { settingsChanged() } }
     @Published var selectedDeviceUID: String? { didSet { settingsChanged() } }
 
     @Published private(set) var devices: [OutputDevice] = []
+    /// Apps known to Core Audio plus selected apps that aren't running.
+    @Published private(set) var apps: [AudioApp] = []
     @Published private(set) var status = "Starting…"
     @Published private(set) var isRouting = false
     @Published private(set) var speakerVolume: VolumeControl?
@@ -27,12 +30,21 @@ final class RouterModel: ObservableObject {
     private var activeProcesses: [AudioObjectID] = []
     private var activeDeviceUID: String?
     private var pendingRefresh: DispatchWorkItem?
+    /// Names of selected apps, so they can be listed while not running.
+    private var savedNames: [String: String]
     private var volumeListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
 
     init() {
         enabled = defaults.object(forKey: "enabled") as? Bool ?? true
-        let saved = defaults.stringArray(forKey: "browsers") ?? [Browser.brave.rawValue, Browser.chrome.rawValue]
-        browsers = Set(saved.compactMap(Browser.init(rawValue:)))
+        savedNames = defaults.dictionary(forKey: "appNames") as? [String: String] ?? [:]
+        if let saved = defaults.stringArray(forKey: "selectedApps") {
+            selectedApps = Set(saved)
+        } else {
+            // Migrate the MVP's browser checkboxes.
+            let legacy = ["brave": "com.brave.Browser", "chrome": "com.google.Chrome"]
+            let old = defaults.stringArray(forKey: "browsers") ?? []
+            selectedApps = Set(old.compactMap { legacy[$0] })
+        }
         selectedDeviceUID = defaults.string(forKey: "deviceUID")
         router.gain = defaults.object(forKey: "softwareGain") as? Float ?? 1
 
@@ -49,8 +61,20 @@ final class RouterModel: ObservableObject {
         refresh()
     }
 
-    func toggle(_ browser: Browser) {
-        if browsers.contains(browser) { browsers.remove(browser) } else { browsers.insert(browser) }
+    func toggle(_ app: AudioApp) {
+        if selectedApps.contains(app.bundleID) {
+            selectedApps.remove(app.bundleID)
+        } else {
+            savedNames[app.bundleID] = app.name
+            defaults.set(savedNames, forKey: "appNames")
+            selectedApps.insert(app.bundleID)
+        }
+    }
+
+    /// Called when the menu opens, so the "playing" dots are current.
+    func menuOpened() {
+        reloadVolumes()
+        scheduleRefresh()
     }
 
     // MARK: - Volume
@@ -125,7 +149,7 @@ final class RouterModel: ObservableObject {
 
     private func settingsChanged() {
         defaults.set(enabled, forKey: "enabled")
-        defaults.set(browsers.map(\.rawValue), forKey: "browsers")
+        defaults.set(Array(selectedApps), forKey: "selectedApps")
         defaults.set(selectedDeviceUID, forKey: "deviceUID")
         scheduleRefresh()
     }
@@ -147,6 +171,8 @@ final class RouterModel: ObservableObject {
 
     private func refresh() {
         devices = AudioDevices.outputDevices()
+        let allProcesses = AudioProcesses.all()
+        updateAppList(allProcesses)
         defer { reloadVolumes() }
         if selectedDeviceUID == nil, let firstBluetooth = devices.first(where: \.isBluetooth) {
             selectedDeviceUID = firstBluetooth.uid  // didSet schedules another refresh
@@ -157,10 +183,11 @@ final class RouterModel: ObservableObject {
         guard let uid = selectedDeviceUID, let device = devices.first(where: { $0.uid == uid }) else {
             return stopRouting("Speaker not connected")
         }
-        guard !browsers.isEmpty else { return stopRouting("No browser selected") }
+        guard !selectedApps.isEmpty else { return stopRouting("No app selected") }
 
-        let processes = AudioProcesses.matching(browsers).map(\.id).sorted()
-        guard !processes.isEmpty else { return stopRouting("Browser not running") }
+        let matched = allProcesses.filter { selectedApps.contains($0.appBundleID) }
+        let processes = matched.map(\.id).sorted()
+        guard !processes.isEmpty else { return stopRouting("Selected apps aren't playing audio yet") }
 
         // Only rebuild when something relevant changed, to avoid audio glitches.
         if router.isRunning, processes == activeProcesses, uid == activeDeviceUID { return }
@@ -170,10 +197,24 @@ final class RouterModel: ObservableObject {
             activeProcesses = processes
             activeDeviceUID = uid
             isRouting = true
-            let names = Browser.allCases.filter(browsers.contains).map(\.displayName).joined(separator: " + ")
+            let names = Set(matched.map(\.appName)).sorted().joined(separator: ", ")
             status = "Routing \(names) to \(device.name)"
         } catch {
             stopRouting("Error: \(error)")
+        }
+    }
+
+    private func updateAppList(_ processes: [AudioProcess]) {
+        var list = AudioProcesses.apps(from: processes)
+        let present = Set(list.map(\.bundleID))
+        for bundleID in selectedApps where !present.contains(bundleID) {
+            list.append(AudioApp(bundleID: bundleID, name: savedNames[bundleID] ?? bundleID, path: nil, isPlaying: false))
+        }
+        // Selected first, then playing, then by name.
+        apps = list.sorted {
+            let a = (selectedApps.contains($0.bundleID) ? 0 : 1, $0.isPlaying ? 0 : 1)
+            let b = (selectedApps.contains($1.bundleID) ? 0 : 1, $1.isPlaying ? 0 : 1)
+            return a != b ? a < b : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
     }
 
