@@ -113,7 +113,10 @@ final class TapRouter {
         description.uuid = UUID()
         description.name = "AppAudioRouterMC \(name) \(target.bundleID)"
         description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
+        // Muted as soon as the tap exists, not only once audio flows through it. Otherwise,
+        // while a new route is starting, apps briefly play on their normal output again.
+        // Safe: taps are private, so they disappear with this app even if it crashes.
+        description.muteBehavior = .muted
 
         var id = AudioObjectID.unknown
         try check(AudioHardwareCreateProcessTap(description, &id), "Create process tap")
