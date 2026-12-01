@@ -7,6 +7,7 @@ while every other app keeps using the Mac's normal output. Requires macOS 14.4+.
 - **Per-app routing:** tick any app to send its audio to the speaker; everything else stays on the Mac.
 - **Any app:** lists every app with a Dock icon that uses audio, with its icon. Helper processes
   (browsers, Spotify, Slack and other Electron/Chromium apps) are grouped under their app.
+- **Tidy app list:** ticked and recently played apps on top; the rest fold under "More apps".
 - **Live "playing" indicator:** a green waveform shows which apps are playing right now.
 - **Any output device:** pick the speaker from a list, Bluetooth devices first.
 - **Device volume sliders:** one for the speaker and one for the Mac output, kept in sync with

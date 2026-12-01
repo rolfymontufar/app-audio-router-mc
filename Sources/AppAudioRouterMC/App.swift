@@ -2,45 +2,58 @@ import SwiftUI
 
 @main
 struct AppAudioRouterMCApp: App {
-    @StateObject private var model = RouterModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuContent(model: model)
-        } label: {
-            Image(systemName: model.isRouting ? "hifispeaker.fill" : "hifispeaker")
-        }
-        .menuBarExtraStyle(.window)
+        // The menu bar icon and its panel live in AppDelegate (MenuPanel.swift).
+        Settings { EmptyView() }
     }
 }
 
 struct MenuContent: View {
     @ObservedObject var model: RouterModel
+    @State private var showMoreApps = false
+
+    private var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("Route app audio", isOn: $model.enabled)
-                .toggleStyle(.switch)
-                .font(.headline)
+            header
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Apps to send to the speaker").font(.caption).foregroundStyle(.secondary)
+            Card(title: "Apps", padding: 4) {
                 if model.apps.isEmpty {
                     Text("No apps using audio yet. Play something and it will show up here.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(6)
                 } else {
-                    ForEach(model.apps) { app in
-                        AppRow(app: app, isOn: Binding(
-                            get: { model.selectedApps.contains(app.bundleID) },
-                            set: { _ in model.toggle(app) }
-                        ))
+                    ForEach(model.mainApps) { appRow($0) }
+                    let more = model.moreApps
+                    if !more.isEmpty {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.15)) { showMoreApps.toggle() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .rotationEffect(.degrees(showMoreApps ? 90 : 0))
+                                Text("More apps (\(more.count))")
+                                Spacer()
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if showMoreApps { ForEach(more) { appRow($0) } }
                     }
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Play on").font(.caption).foregroundStyle(.secondary)
+            Card(title: "Output") {
                 Picker("Play on", selection: $model.selectedDeviceUID) {
                     Text("Choose a speaker").tag(String?.none)
                     ForEach(model.devices) { device in
@@ -52,11 +65,13 @@ struct MenuContent: View {
             }
 
             if model.speakerVolume != nil || model.macVolume != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Volume").font(.caption).foregroundStyle(.secondary)
+                Card(title: "Volume") {
                     if let speaker = model.speakerVolume {
                         VolumeRow(icon: "hifispeaker.fill", control: speaker, set: model.setSpeakerVolume)
                         AppVolumeRows(model: model, apps: model.playingApps(onSpeaker: true))
+                    }
+                    if model.speakerVolume != nil && model.macVolume != nil {
+                        Divider().padding(.vertical, 2)
                     }
                     if let mac = model.macVolume {
                         VolumeRow(icon: "laptopcomputer", control: mac, set: model.setMacVolume)
@@ -65,26 +80,94 @@ struct MenuContent: View {
                 }
             }
 
-            // Only shown when something needs attention; while routing, the sliders say it all.
-            if !model.isRouting {
-                Text(model.status)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Card {
+                SettingsRows(model: model)
             }
 
-            Divider()
-
-            SettingsRows(model: model)
-
-            Divider()
-
-            Button("Quit") { NSApplication.shared.terminate(nil) }
-                .keyboardShortcut("q")
+            HStack {
+                Text("v\(version)").font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+                Button("Quit") { NSApplication.shared.terminate(nil) }
+                    .buttonStyle(.borderless)
+                    .font(.callout)
+                    .keyboardShortcut("q")
+            }
+            .padding(.horizontal, 2)
         }
-        .padding(14)
-        .frame(width: 300)
-        .onAppear { model.menuOpened() }
+        .padding(12)
+        .frame(width: 310)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(model.isRouting ? Color.accentColor : Color.secondary.opacity(0.35))
+                Image(systemName: "hifispeaker.2.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Audio Router").font(.headline)
+                // Only when something needs attention; while routing, the sliders say it all.
+                if !model.isRouting {
+                    Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Toggle("", isOn: $model.enabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func appRow(_ app: AudioApp) -> some View {
+        AppRow(app: app, isOn: model.selectedApps.contains(app.bundleID)) { model.toggle(app) }
+    }
+}
+
+/// A titled section on a soft rounded background.
+struct Card<Content: View>: View {
+    var title: String? = nil
+    var padding: CGFloat = 10
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let title {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+            }
+            VStack(alignment: .leading, spacing: 6) { content }
+                .padding(padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+        }
+    }
+}
+
+struct AppIcon: View {
+    let path: String?
+    var size: CGFloat = 16
+
+    var body: some View {
+        if let path {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                .resizable().frame(width: size, height: size)
+        } else {
+            Image(systemName: "app.dashed")
+                .font(.system(size: size * 0.8))
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+        }
     }
 }
 
@@ -95,36 +178,54 @@ struct VolumeRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(control.name).font(.callout).lineLimit(1)
+            Text(control.name).font(.callout.weight(.medium)).lineLimit(1)
             HStack {
                 Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
                 Slider(value: Binding(get: { control.value }, set: set), in: 0...1)
                 Text("\(Int((control.value * 100).rounded()))%")
                     .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
                     .frame(width: 36, alignment: .trailing)
             }
         }
     }
 }
 
+/// The whole row is clickable, with a hover highlight. Ticked apps get a speaker badge.
 struct AppRow: View {
     let app: AudioApp
-    @Binding var isOn: Bool
+    let isOn: Bool
+    let toggle: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        Toggle(isOn: $isOn) {
-            HStack(spacing: 6) {
-                if let path = app.path {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: path))
-                        .resizable().frame(width: 16, height: 16)
-                }
-                Text(app.name).lineLimit(1)
-                if app.isPlaying {
-                    Image(systemName: "waveform").font(.caption).foregroundStyle(.green)
-                        .help("Playing audio")
-                }
+        HStack(spacing: 8) {
+            Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 14))
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+            AppIcon(path: app.path)
+            Text(app.name).lineLimit(1)
+            if app.isPlaying {
+                Image(systemName: "waveform").font(.caption).foregroundStyle(.green)
+                    .help("Playing audio")
+            }
+            Spacer(minLength: 4)
+            if isOn {
+                Image(systemName: "hifispeaker.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("Plays on the speaker")
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hovering ? Color.primary.opacity(0.08) : .clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture(perform: toggle)
     }
 }
 
@@ -136,10 +237,7 @@ struct AppVolumeRows: View {
     var body: some View {
         ForEach(apps) { app in
             HStack(spacing: 6) {
-                if let path = app.path {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: path))
-                        .resizable().frame(width: 14, height: 14)
-                }
+                AppIcon(path: app.path, size: 14)
                 Text(app.name).font(.caption).lineLimit(1).frame(width: 95, alignment: .leading)
                 Slider(value: Binding(get: { model.volume(of: app) }, set: { model.setVolume($0, of: app) }), in: 0...1)
                     .controlSize(.small)

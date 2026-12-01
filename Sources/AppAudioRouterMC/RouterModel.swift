@@ -64,6 +64,8 @@ final class RouterModel: ObservableObject {
     /// Names of selected apps, so they can be listed while not running.
     private var savedNames: [String: String]
     private var playingTimer: Timer?
+    /// When each app was last seen playing, to keep recent apps in the main list.
+    private var lastPlayed: [String: Date] = [:]
     private var volumeListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
 
     init() {
@@ -169,6 +171,19 @@ final class RouterModel: ObservableObject {
     func menuOpened() {
         reloadVolumes()
         scheduleRefresh()
+    }
+
+    // MARK: - App list sections
+
+    /// Selected apps and apps that played in the last 10 minutes.
+    var mainApps: [AudioApp] { apps.filter(isRecent) }
+    /// Everything else, folded under "More apps".
+    var moreApps: [AudioApp] { apps.filter { !isRecent($0) } }
+
+    private func isRecent(_ app: AudioApp) -> Bool {
+        if selectedApps.contains(app.bundleID) || app.isPlaying { return true }
+        guard let last = lastPlayed[app.bundleID] else { return false }
+        return Date().timeIntervalSince(last) < 10 * 60
     }
 
     // MARK: - Per-app volume
@@ -374,6 +389,8 @@ final class RouterModel: ObservableObject {
             let a = selectedApps.contains($0.bundleID), b = selectedApps.contains($1.bundleID)
             return a != b ? a : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+        let now = Date()
+        for app in sorted where app.isPlaying { lastPlayed[app.bundleID] = now }
         if sorted != apps { apps = sorted }
     }
 }
