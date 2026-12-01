@@ -54,3 +54,11 @@ otherwise the key goes to macOS as usual.
 - Browsers keep their audio output open a few seconds after pausing, so the waveform lingers briefly.
 - The build is ad-hoc signed, so macOS may ask for permissions again after a rebuild. If the volume
   keys stop working after an update, remove the app from Accessibility and add it again.
+
+## Ideas for next
+- [ ] Closed apps that are ticked: show their real icon, dimmed, with a "Not open" label.
+- [ ] Output picker: show a disconnected speaker as "Echo Spot-9BT (not connected)" instead of blank.
+- [ ] Speaker per app: send different apps to different speakers at the same time.
+- [ ] Install step in `build.sh` that copies the app to `/Applications`.
+- [ ] Mute by clicking the speaker icon next to a volume slider.
+- [ ] Dim the menu bar icon when routing is off or the speaker is disconnected.
