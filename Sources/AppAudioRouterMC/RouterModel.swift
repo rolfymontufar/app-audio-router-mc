@@ -35,6 +35,7 @@ final class RouterModel: ObservableObject {
     private var volumeListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
 
     init() {
+        Self.migrateSettingsFromOldName()
         enabled = defaults.object(forKey: "enabled") as? Bool ?? true
         savedNames = defaults.dictionary(forKey: "appNames") as? [String: String] ?? [:]
         if let saved = defaults.stringArray(forKey: "selectedApps") {
@@ -146,6 +147,18 @@ final class RouterModel: ObservableObject {
     }
 
     // MARK: - Private
+
+    /// The app used to be called BrowserAudioRouter (bundle ID local.browseraudiorouter).
+    /// Copy its saved settings once so the rename doesn't reset them.
+    private static func migrateSettingsFromOldName() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "migratedFromBrowserAudioRouter") else { return }
+        defaults.set(true, forKey: "migratedFromBrowserAudioRouter")
+        guard let old = defaults.persistentDomain(forName: "local.browseraudiorouter") else { return }
+        for (key, value) in old where defaults.object(forKey: key) == nil {
+            defaults.set(value, forKey: key)
+        }
+    }
 
     private func settingsChanged() {
         defaults.set(enabled, forKey: "enabled")

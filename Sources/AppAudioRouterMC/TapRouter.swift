@@ -9,7 +9,7 @@ final class TapRouter {
     private var tapID = AudioObjectID.unknown
     private var aggregateID = AudioObjectID.unknown
     private var ioProcID: AudioDeviceIOProcID?
-    private let ioQueue = DispatchQueue(label: "BrowserAudioRouter.io", qos: .userInteractive)
+    private let ioQueue = DispatchQueue(label: "AppAudioRouterMC.io", qos: .userInteractive)
 
     var isRunning: Bool { ioProcID != nil }
 
@@ -57,7 +57,7 @@ final class TapRouter {
     private func createTap(processes: [AudioObjectID]) throws {
         let description = CATapDescription(stereoMixdownOfProcesses: processes)
         description.uuid = UUID()
-        description.name = "BrowserAudioRouter Tap"
+        description.name = "AppAudioRouterMC Tap"
         description.isPrivate = true
         description.muteBehavior = .mutedWhenTapped
 
@@ -69,7 +69,7 @@ final class TapRouter {
 
     private func createAggregate(outputUID: String) throws {
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "BrowserAudioRouter",
+            kAudioAggregateDeviceNameKey: "AppAudioRouterMC",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,

@@ -1,11 +1,11 @@
-# BrowserAudioRouter
+# AppAudioRouterMC
 
 Menu bar app that plays the audio of the apps you pick on a chosen speaker (e.g. Bluetooth),
 while every other app keeps using the Mac's normal output. Requires macOS 14.4+.
 
 ## Build and run
     ./build.sh
-    open build/BrowserAudioRouter.app
+    open build/AppAudioRouterMC.app
 
 On first use macOS asks for "System Audio Recording" permission. Allow it
 (System Settings > Privacy & Security > Screen & System Audio Recording).

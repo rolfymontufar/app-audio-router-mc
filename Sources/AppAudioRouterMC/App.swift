@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct BrowserAudioRouterApp: App {
+struct AppAudioRouterMCApp: App {
     @StateObject private var model = RouterModel()
 
     var body: some Scene {

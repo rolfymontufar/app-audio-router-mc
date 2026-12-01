@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>local.browseraudiorouter</string>
+    <string>local.appaudioroutermc</string>
     <key>CFBundleName</key>
-    <string>BrowserAudioRouter</string>
+    <string>AppAudioRouterMC</string>
     <key>CFBundleExecutable</key>
-    <string>BrowserAudioRouter</string>
+    <string>AppAudioRouterMC</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -19,6 +19,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>BrowserAudioRouter captures your browser's audio so it can play it on the speaker you choose.</string>
+    <string>AppAudioRouterMC captures the audio of the apps you pick so it can play it on the speaker you choose.</string>
 </dict>
 </plist>

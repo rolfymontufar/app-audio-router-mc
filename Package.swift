@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "BrowserAudioRouter",
+    name: "AppAudioRouterMC",
     platforms: [.macOS("14.4")],
     targets: [
-        .executableTarget(name: "BrowserAudioRouter", path: "Sources/BrowserAudioRouter")
+        .executableTarget(name: "AppAudioRouterMC", path: "Sources/AppAudioRouterMC")
     ]
 )
