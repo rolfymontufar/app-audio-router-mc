@@ -5,9 +5,13 @@
     <key>CFBundleIdentifier</key>
     <string>local.appaudioroutermc</string>
     <key>CFBundleName</key>
-    <string>AppAudioRouterMC</string>
+    <string>Audio Router MC</string>
+    <key>CFBundleDisplayName</key>
+    <string>Audio Router MC</string>
     <key>CFBundleExecutable</key>
     <string>AppAudioRouterMC</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -19,6 +23,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>AppAudioRouterMC captures the audio of the apps you pick so it can play it on the speaker you choose.</string>
+    <string>Audio Router MC captures the audio of the apps you pick so it can play it on the speaker you choose.</string>
 </dict>
 </plist>

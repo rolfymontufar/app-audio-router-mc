@@ -25,7 +25,7 @@ while every other app keeps using the Mac's normal output. Requires macOS 14.4+.
 
 ## Build and run
     ./build.sh
-    open build/AppAudioRouterMC.app
+    open "build/Audio Router MC.app"
 
 ## Permissions
 - **System Audio Recording** (required): to capture the apps' audio.

@@ -110,7 +110,7 @@ struct MenuContent: View {
             .frame(width: 28, height: 28)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Audio Router").font(.headline)
+                Text("Audio Router MC").font(.headline)
                 // Only when something needs attention; while routing, the sliders say it all.
                 if !model.isRouting {
                     Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -306,7 +306,7 @@ struct SettingsRows: View {
             SettingRow(
                 icon: "power",
                 title: "Open at login",
-                help: "Start AppAudioRouterMC automatically when you log in to your Mac.",
+                help: "Start Audio Router MC automatically when you log in to your Mac.",
                 isOn: $model.openAtLogin
             )
             if model.openAtLogin && model.loginItemNeedsApproval {

@@ -83,7 +83,18 @@ final class MenuPanelController {
             let glass = NSGlassEffectView()
             glass.cornerRadius = cornerRadius
             glass.contentView = content
-            return glass
+            // Clip to the rounded shape so nothing paints the panel's square corners;
+            // otherwise the window shadow traces a dark square around the glass.
+            let container = NSView()
+            container.wantsLayer = true
+            container.layer?.backgroundColor = NSColor.clear.cgColor
+            container.layer?.cornerRadius = cornerRadius
+            container.layer?.cornerCurve = .continuous
+            container.layer?.masksToBounds = true
+            glass.frame = container.bounds
+            glass.autoresizingMask = [.width, .height]
+            container.addSubview(glass)
+            return container
         }
         let blur = NSVisualEffectView()
         blur.material = .popover
@@ -104,10 +115,13 @@ final class MenuPanelController {
         layout()
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { context in
+        NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.12
             panel.animator().alphaValue = 1
-        }
+        }, completionHandler: { [weak panel] in
+            // The shadow follows the drawn content; recompute it once that content is visible.
+            panel?.invalidateShadow()
+        })
         button.highlight(true)
         installMonitors()
     }
@@ -134,6 +148,7 @@ final class MenuPanelController {
         x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
         let y = buttonRect.minY - size.height - Self.gapBelowMenuBar
         panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        panel.displayIfNeeded()
         panel.invalidateShadow()
     }
 
