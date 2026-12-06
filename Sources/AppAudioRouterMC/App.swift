@@ -1,15 +1,5 @@
 import SwiftUI
 
-@main
-struct AppAudioRouterMCApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    var body: some Scene {
-        // The menu bar icon and its panel live in AppDelegate (MenuPanel.swift).
-        Settings { EmptyView() }
-    }
-}
-
 struct MenuContent: View {
     @ObservedObject var model: RouterModel
     @State private var showMoreApps = false
