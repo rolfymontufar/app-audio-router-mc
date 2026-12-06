@@ -62,3 +62,4 @@ otherwise the key goes to macOS as usual.
 - [ ] Install step in `build.sh` that copies the app to `/Applications`.
 - [ ] Mute by clicking the speaker icon next to a volume slider.
 - [ ] Dim the menu bar icon when routing is off or the speaker is disconnected.
+- [ ] Settings window: a real window (opened from a "Settings…" link in the panel) for less common options, so the menu bar panel stays short. It could also hold the "Volume keys follow speaker" and "Open at login" switches. Build it as a plain `NSWindow`, not a SwiftUI `Settings` scene, so it never opens by itself at login.
